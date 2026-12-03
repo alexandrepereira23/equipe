@@ -84,17 +84,46 @@ test('restringe dependências e decisões ao projeto, mas aceita tarefas de outr
   assert.ok(team.listEvents({ projectId: 'demo' }).every((event) => event.projectId === 'demo'));
 });
 
-test('atividade tem estado manual e só encerra após as tarefas', async (t) => {
+test('não conclui atividade sem tarefas nem altera seu estado ou eventos', async (t) => {
+  const { team, activity } = await fixture(t);
+  team.changeActivityStatus(activity.id, 'em-andamento');
+  team.changeActivityStatus(activity.id, 'em-revisao');
+
+  const events = team.listEvents();
+  assert.throws(() => team.changeActivityStatus(activity.id, 'concluida'), {
+    code: 'conflict', message: 'Cadastre pelo menos uma tarefa antes de concluir a atividade.',
+  });
+  assert.equal(team.getBoard('demo').activities[0].activity.status, 'em-revisao');
+  assert.deepEqual(team.listEvents(), events);
+});
+
+test('não conclui atividade com tarefa aberta nem altera seu estado ou eventos', async (t) => {
+  const { team, activity } = await fixture(t);
+  createTask(team, activity.id);
+  team.changeActivityStatus(activity.id, 'em-andamento');
+  team.changeActivityStatus(activity.id, 'em-revisao');
+
+  const events = team.listEvents();
+  assert.throws(() => team.changeActivityStatus(activity.id, 'concluida'), {
+    code: 'conflict', message: 'Conclua as tarefas da atividade antes de encerrá-la.',
+  });
+  assert.equal(team.getBoard('demo').activities[0].activity.status, 'em-revisao');
+  assert.deepEqual(team.listEvents(), events);
+});
+
+test('conclui atividade com pelo menos uma tarefa e todas concluídas', async (t) => {
   const { team, activity } = await fixture(t);
   const task = createTask(team, activity.id);
   team.changeActivityStatus(activity.id, 'em-andamento');
   team.changeActivityStatus(activity.id, 'em-revisao');
-  assert.throws(() => team.changeActivityStatus(activity.id, 'concluida'), /Conclua as tarefas/);
   review(team, task.id);
   team.recordEvidence(task.id, 'Checklist validado.');
   team.changeTaskStatus(task.id, 'concluida');
   team.changeActivityStatus(activity.id, 'concluida');
   assert.equal(team.getBoard('demo').activities[0].activity.status, 'concluida');
+  assert.deepEqual(team.listEvents().at(-1).change, {
+    type: 'activity.status_changed', activityId: activity.id, from: 'em-revisao', to: 'concluida',
+  });
   assert.throws(() => createTask(team, activity.id), /atividade está concluída/);
   assert.throws(() => team.assignTask(task.id, 'pessoa'), /tarefa concluída/);
 });

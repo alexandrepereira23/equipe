@@ -87,8 +87,14 @@ export class TeamService {
     return this.store.write(() => {
       const activity = this.activity(id);
       checkTransition(activity.status, status);
-      if (status === 'concluida' && this.store.listTasks(id).some((task) => task.status !== 'concluida')) {
-        throw new DomainError('conflict', 'Conclua as tarefas da atividade antes de encerrá-la.');
+      if (status === 'concluida') {
+        const tasks = this.store.listTasks(id);
+        if (tasks.length === 0) {
+          throw new DomainError('conflict', 'Cadastre pelo menos uma tarefa antes de concluir a atividade.');
+        }
+        if (tasks.some((task) => task.status !== 'concluida')) {
+          throw new DomainError('conflict', 'Conclua as tarefas da atividade antes de encerrá-la.');
+        }
       }
       this.store.setActivityStatus(id, status);
       this.event(activity.projectId, { type: 'activity.status_changed', activityId: id, from: activity.status, to: status });

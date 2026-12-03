@@ -83,7 +83,7 @@ Atividades e tarefas começam em `pendente` e usam a mesma tabela de transiçõe
 | `em-revisao` | `em-andamento`, `bloqueada`, `concluida` |
 | `concluida` | nenhum |
 
-Uma tarefa só conclui com as dependências concluídas e com ao menos uma evidência. Dependências são definidas na criação e apontam para tarefas existentes do mesmo projeto, inclusive de outras atividades. O estado da atividade não muda automaticamente; ela só conclui se não houver tarefas abertas e, uma vez concluída, não aceita novas tarefas. Branch e worktree são referências textuais: o `equipe` não os cria, altera nem executa comandos neles.
+Uma tarefa só conclui com as dependências concluídas e com ao menos uma evidência. Dependências são definidas na criação e apontam para tarefas existentes do mesmo projeto, inclusive de outras atividades. O estado da atividade não muda automaticamente. A atividade só pode ser concluída se tiver pelo menos uma tarefa e todas estiverem concluídas. Uma vez concluída, ela não aceita novas tarefas. Branch e worktree são referências textuais: o `equipe` não os cria, altera nem executa comandos neles.
 
 ## Dados, serviços e testes
 
