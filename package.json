@@ -1,0 +1,17 @@
+{
+  "name": "equipe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Coordenação multiagente local, com registros manuais e auditáveis.",
+  "type": "module",
+  "bin": { "equipe": "dist/cli.js" },
+  "exports": { ".": "./dist/index.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test"
+  },
+  "dependencies": { "commander": "^14.0.0" },
+  "devDependencies": { "@types/node": "^24.0.0", "typescript": "~5.9.3" }
+}
