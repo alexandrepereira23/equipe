@@ -1,32 +1,35 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { DomainError } from './domain.js';
-import type { Activity, Agent, Assignment, AuditEvent, Decision, Evidence, Message, NewEvent, Project, Status, Task } from './domain.js';
+import type { Activity, Agent, Assignment, AuditEvent, Decision, Evidence, Message, NewEvent, Project, Provider, Status, Task, TaskRun, Workspace } from './domain.js';
 import type { Store, SyncOperation } from './ports.js';
-import { APPLICATION_ID, SCHEMA_V1, SCHEMA_VERSION } from './schema.js';
+import { APPLICATION_ID, SCHEMA_V1, SCHEMA_V2, SCHEMA_VERSION } from './schema.js';
 
-type TaskRow = Omit<Task, 'acceptanceCriteria' | 'dependencyIds' | 'evidence'> & {
-  criteriaJson: string; dependencyJson: string; evidenceJson: string;
+type TaskRow = Omit<Task, 'acceptanceCriteria' | 'dependencyIds' | 'evidence' | 'effort'> & {
+  criteriaJson: string; dependencyJson: string; evidenceJson: string; effort: string | null;
 };
+type AgentRow = Omit<Agent, 'provider'> & { provider: Provider | null };
 type DecisionRow = Omit<Decision, 'taskIds'> & { tasksJson: string };
 type EventRow = Omit<AuditEvent, 'change'> & { changeJson: string };
 
 // Projeções tipadas sobre as colunas do esquema local versionado (não sobre entradas da CLI).
 const PROJECT = 'SELECT id, repository_path AS repositoryPath FROM projects';
-const AGENT = 'SELECT id, name, default_model AS defaultModel FROM agents';
+const AGENT = 'SELECT id, name, default_model AS defaultModel, provider FROM agents';
 const ACTIVITY = 'SELECT id, project_id AS projectId, request, status, created_at AS createdAt FROM activities';
 const MESSAGE = `SELECT id, task_id AS taskId, sender_id AS senderId, recipient_id AS recipientId,
   type, reply_to_id AS replyToId, subject, content, created_at AS createdAt FROM messages`;
-const TASK = `SELECT t.id, t.activity_id AS activityId, t.description, t.agent_id AS agentId, t.model, t.status,
+const TASK = `SELECT t.id, t.activity_id AS activityId, t.description, t.agent_id AS agentId, t.model, t.status, t.effort,
   t.acceptance_criteria AS criteriaJson, t.branch, t.worktree, t.created_at AS createdAt,
   (SELECT json_group_array(dependency_id ORDER BY rowid) FROM task_dependencies WHERE task_id = t.id) AS dependencyJson,
   (SELECT json_group_array(json_object('id', id, 'taskId', task_id, 'content', content, 'createdAt', created_at) ORDER BY rowid)
     FROM evidence WHERE task_id = t.id) AS evidenceJson
   FROM tasks t`;
 
-function toTask({ criteriaJson, dependencyJson, evidenceJson, ...columns }: TaskRow): Task {
-  return { ...columns, acceptanceCriteria: JSON.parse(criteriaJson), dependencyIds: JSON.parse(dependencyJson), evidence: JSON.parse(evidenceJson) };
+function toTask({ criteriaJson, dependencyJson, evidenceJson, effort, ...columns }: TaskRow): Task {
+  return { ...columns, ...(effort === null ? {} : { effort }), acceptanceCriteria: JSON.parse(criteriaJson), dependencyIds: JSON.parse(dependencyJson), evidence: JSON.parse(evidenceJson) };
 }
+
+function toAgent({ provider, ...columns }: AgentRow): Agent { return provider === null ? columns : { ...columns, provider }; }
 
 export class SqliteStore implements Store {
   private readonly db: DatabaseSync;
@@ -55,10 +58,16 @@ export class SqliteStore implements Store {
     this.run('INSERT INTO projects (id, repository_path) VALUES (?, ?)', id, repositoryPath);
   }
 
-  findAgent(id: string): Agent | undefined { return this.one(`${AGENT} WHERE id = ?`, id); }
-  listAgents(): Agent[] { return this.all(`${AGENT} ORDER BY id`); }
-  insertAgent({ id, name, defaultModel }: Agent): void {
-    this.run('INSERT INTO agents (id, name, default_model) VALUES (?, ?, ?)', id, name, defaultModel);
+  findAgent(id: string): Agent | undefined {
+    const row = this.one<AgentRow>(`${AGENT} WHERE id = ?`, id);
+    return row && toAgent(row);
+  }
+  listAgents(): Agent[] { return this.all<AgentRow>(`${AGENT} ORDER BY id`).map(toAgent); }
+  insertAgent({ id, name, defaultModel, provider }: Agent): void {
+    this.run('INSERT INTO agents (id, name, default_model, provider) VALUES (?, ?, ?, ?)', id, name, defaultModel, provider ?? null);
+  }
+  setAgentProvider(id: string, provider: Provider | null): void {
+    this.run('UPDATE agents SET provider = ? WHERE id = ?', provider, id);
   }
 
   findActivity(id: string): Activity | undefined { return this.one(`${ACTIVITY} WHERE id = ?`, id); }
@@ -76,16 +85,16 @@ export class SqliteStore implements Store {
     return this.all<TaskRow>(`${TASK} WHERE t.activity_id = ? ORDER BY t.rowid`, activityId).map(toTask);
   }
   insertTask(task: Task): void {
-    this.run(`INSERT INTO tasks (id, activity_id, description, agent_id, model, status, acceptance_criteria, branch, worktree, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, task.id, task.activityId, task.description, task.agentId, task.model,
-    task.status, JSON.stringify(task.acceptanceCriteria), task.branch, task.worktree, task.createdAt);
+    this.run(`INSERT INTO tasks (id, activity_id, description, agent_id, model, status, acceptance_criteria, branch, worktree, created_at, effort)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, task.id, task.activityId, task.description, task.agentId, task.model,
+    task.status, JSON.stringify(task.acceptanceCriteria), task.branch, task.worktree, task.createdAt, task.effort ?? null);
     for (const dependencyId of task.dependencyIds) {
       this.run('INSERT INTO task_dependencies (task_id, dependency_id) VALUES (?, ?)', task.id, dependencyId);
     }
   }
   setTaskStatus(id: string, status: Status): void { this.run('UPDATE tasks SET status = ? WHERE id = ?', status, id); }
-  setTaskAssignment(id: string, { agentId, model }: Assignment): void {
-    this.run('UPDATE tasks SET agent_id = ?, model = ? WHERE id = ?', agentId, model, id);
+  setTaskAssignment(id: string, { agentId, model, effort }: Assignment): void {
+    this.run('UPDATE tasks SET agent_id = ?, model = ?, effort = ? WHERE id = ?', agentId, model, effort ?? null, id);
   }
   insertEvidence({ id, taskId, content, createdAt }: Evidence): void {
     this.run('INSERT INTO evidence (id, task_id, content, created_at) VALUES (?, ?, ?, ?)', id, taskId, content, createdAt);
@@ -125,6 +134,33 @@ export class SqliteStore implements Store {
     return rows.map(({ changeJson, ...row }) => ({ ...row, change: JSON.parse(changeJson) }));
   }
 
+  findWorkspace(taskId: string): Workspace | undefined {
+    return this.one('SELECT branch, path, base_commit AS baseCommit FROM task_workspaces WHERE task_id = ?', taskId);
+  }
+  insertWorkspace(taskId: string, { branch, path, baseCommit }: Workspace): void {
+    this.run('INSERT INTO task_workspaces (task_id, branch, path, base_commit) VALUES (?, ?, ?, ?)', taskId, branch, path, baseCommit);
+  }
+  listRuns(taskId?: string): TaskRun[] {
+    const rows = taskId === undefined ? this.all<{ data: string }>('SELECT data FROM task_runs ORDER BY rowid')
+      : this.all<{ data: string }>('SELECT data FROM task_runs WHERE task_id = ? ORDER BY rowid', taskId);
+    return rows.map(({ data }) => JSON.parse(data) as TaskRun);
+  }
+  lastRun(taskId: string): TaskRun | undefined {
+    const row = this.one<{ data: string }>('SELECT data FROM task_runs WHERE task_id = ? ORDER BY rowid DESC LIMIT 1', taskId);
+    return row && JSON.parse(row.data) as TaskRun;
+  }
+  saveRun(run: TaskRun): void {
+    this.run(`INSERT INTO task_runs (id, task_id, data) VALUES (?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET data = excluded.data`, run.id, run.taskId, JSON.stringify(run));
+  }
+  currentExecution(): { runId: string; pid: number; host: string } | undefined {
+    return this.one('SELECT run_id AS runId, pid, host FROM execution_lock WHERE singleton = 1');
+  }
+  lockExecution(runId: string, pid: number, host: string): void {
+    this.run('INSERT INTO execution_lock (singleton, run_id, pid, host) VALUES (1, ?, ?, ?)', runId, pid, host);
+  }
+  unlockExecution(runId: string): void { this.run('DELETE FROM execution_lock WHERE run_id = ?', runId); }
+
   private migrate(): void {
     const header = () => this.one<{ app: number; version: number }>(`SELECT application_id AS app, user_version AS version
       FROM pragma_application_id, pragma_user_version`);
@@ -135,10 +171,12 @@ export class SqliteStore implements Store {
       if (locked?.app === APPLICATION_ID && locked.version === SCHEMA_VERSION) return;
       if (locked?.app === 0 && locked.version === 0 && !this.one('SELECT 1 FROM sqlite_schema LIMIT 1')) {
         this.db.exec(SCHEMA_V1);
-        this.db.exec(`PRAGMA application_id = ${APPLICATION_ID}; PRAGMA user_version = ${SCHEMA_VERSION}`);
-        return;
+        this.db.exec(`PRAGMA application_id = ${APPLICATION_ID}; PRAGMA user_version = 1`);
+      } else if (locked?.app !== APPLICATION_ID || locked.version !== 1) {
+        throw new DomainError('conflict', 'O arquivo não é um banco vazio nem um banco compatível do equipe.');
       }
-      throw new DomainError('conflict', 'O arquivo não é um banco vazio nem um banco compatível do equipe.');
+      this.db.exec(SCHEMA_V2);
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
 

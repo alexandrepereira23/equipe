@@ -4,19 +4,20 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { Argument, Command, CommanderError, Option } from 'commander';
-import { DomainError, MESSAGE_TYPES, STATUSES, text } from './domain.js';
-import type { NewMessageType, Status } from './domain.js';
-import { GitRepositoryPaths } from './git-paths.js';
+import { DomainError, MESSAGE_TYPES, PROVIDERS, STATUSES, text } from './domain.js';
+import type { NewMessageType, Provider, Status } from './domain.js';
+import { GitExecutionWorkspace, GitRepositoryPaths } from './git-paths.js';
 import type { RepositoryPaths } from './ports.js';
 import { TeamService } from './service.js';
+import type { Runner } from './service.js';
 import {
-  activityLine, agentLine, eventLine, projectLine, renderBoard, renderList, renderTask, taskLine,
+  activityLine, agentLine, eventLine, projectLine, renderBoard, renderList, renderRun, renderTask, renderUsage, taskLine,
 } from './presentation.js';
 
 const { version }: { version: string } = createRequire(import.meta.url)('../package.json');
 const cli = new Command()
   .name('equipe')
-  .description('Coordenação multiagente local, com registros manuais e auditáveis.')
+  .description('Quadro local com execução sequencial de tarefas e auditoria.')
   .version(version, '-V, --version', 'mostrar a versão')
   .helpOption('-h, --help', 'mostrar a ajuda do comando')
   .helpCommand('help [comando]', 'mostrar a ajuda')
@@ -56,13 +57,13 @@ async function canonicalLocation(filename: string): Promise<string> {
 
 async function run<T>(
   action: (team: TeamService) => T | Promise<T>, format: (result: T) => string,
-  filename = databasePath(), paths: RepositoryPaths = git,
+  filename = databasePath(), paths: RepositoryPaths = git, runner?: Runner,
 ): Promise<void> {
   const { SqliteStore } = await import('./sqlite-store.js');
   await mkdir(dirname(filename), { recursive: true, mode: 0o700 });
   const store = new SqliteStore(filename);
   try {
-    const result = await action(new TeamService(store, paths));
+    const result = await action(new TeamService(store, paths, runner));
     console.log(cli.opts<{ json?: boolean }>().json ? JSON.stringify(result, null, 2) : format(result));
   } finally {
     store.close();
@@ -100,9 +101,13 @@ const agents = group('agente', 'cadastrar e listar agentes');
 agents.command('cadastrar <agente>')
   .description('cadastrar um agente, sem executar modelos')
   .requiredOption('--nome <texto>', 'nome de exibição')
-  .requiredOption('--modelo <nome>', 'modelo padrão ou rótulo manual')
-  .action((id: string, opts: { nome: string; modelo: string }) =>
-    run((team) => team.registerAgent(id, opts.nome, opts.modelo), agentLine));
+  .option('--modelo <nome>', 'modelo padrão ou rótulo manual; opcional nos papéis iniciais')
+  .addOption(new Option('--provedor <provedor>', 'provedor de execução').choices(PROVIDERS))
+  .action((id: string, opts: { nome: string; modelo?: string; provedor?: Provider }) =>
+    run((team) => team.registerAgent(id, opts.nome, opts.modelo, opts.provedor), agentLine));
+agents.command('provedor <agente>').description('configurar o provedor de um agente já cadastrado')
+  .addArgument(new Argument('<provedor>').choices(PROVIDERS))
+  .action((id: string, provider: Provider) => run((team) => team.configureAgentProvider(id, provider), agentLine));
 agents.command('listar').description('listar agentes cadastrados')
   .action(() => run((team) => team.listAgents(), (items) => renderList(items, agentLine)));
 
@@ -118,6 +123,8 @@ activities.command('estado <atividade>').addArgument(statusArg())
 
 cli.command('quadro <projeto>').description('mostrar atividades e tarefas do projeto')
   .action((id: string) => run((team) => team.getBoard(id), renderBoard));
+cli.command('uso').description('mostrar o uso local observado, não a cota dos provedores')
+  .action(() => run((team) => team.getUsage(), renderUsage));
 
 const tasks = group('tarefa', 'criar, consultar, atribuir e acompanhar tarefas');
 tasks.command('criar <atividade>')
@@ -127,20 +134,48 @@ tasks.command('criar <atividade>')
   .requiredOption('--criterio <texto>', 'critério de aceite (repetível)', repeated)
   .option('--depende-de <tarefa>', 'ID de dependência existente no mesmo projeto (repetível)', repeated)
   .option('--modelo <nome>', 'sobrescrever modelo padrão do agente')
+  .option('--esforco <nivel>', 'esforço do Codex para esta tarefa')
   .option('--branch <nome>', 'branch de referência')
   .option('--worktree <caminho>', 'worktree de referência')
   .action((activityId: string, opts: {
-    descricao: string; agente: string; criterio: string[]; dependeDe?: string[]; modelo?: string; branch?: string; worktree?: string;
+    descricao: string; agente: string; criterio: string[]; dependeDe?: string[]; modelo?: string; esforco?: string; branch?: string; worktree?: string;
   }) => run((team) => team.createTask({
     activityId, description: opts.descricao, agentId: opts.agente, acceptanceCriteria: opts.criterio,
-    dependencyIds: opts.dependeDe, model: opts.modelo, branch: opts.branch, worktree: opts.worktree,
+    dependencyIds: opts.dependeDe, model: opts.modelo, effort: opts.esforco, branch: opts.branch, worktree: opts.worktree,
   }), taskLine));
 tasks.command('detalhar <tarefa>').description('mostrar tarefa, dependências, evidências, mensagens e decisões')
   .action((id: string) => run((team) => team.getTaskDetails(id), renderTask));
 tasks.command('atribuir <tarefa> <agente>').description('alterar agente ou modelo da tarefa')
   .option('--modelo <nome>', 'sobrescrever modelo padrão do agente')
-  .action((id: string, agentId: string, opts: { modelo?: string }) =>
-    run((team) => team.assignTask(id, agentId, opts.modelo), taskLine));
+  .option('--esforco <nivel>', 'esforço do Codex para esta tarefa')
+  .action((id: string, agentId: string, opts: { modelo?: string; esforco?: string }) =>
+    run((team) => team.assignTask(id, agentId, opts.modelo, opts.esforco), taskLine));
+tasks.command('executar <tarefa>').description('executar uma única tarefa com o agente atribuído')
+  .option('--editar', 'permitir edição somente no worktree gerenciado da tarefa')
+  .option('--retomar', 'retomar a sessão exata da última tentativa, com as mesmas permissões')
+  .action(async (id: string, opts: { editar?: boolean; retomar?: boolean }) => {
+    const abort = new AbortController();
+    const interrupt = () => abort.abort();
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+    try {
+      const filename = await canonicalLocation(databasePath());
+      if (((await fileInfo(filename))?.nlink ?? 0) > 1) throw new DomainError('invalid', 'O arquivo de banco não pode ter múltiplos hard links.');
+      const [{ CodexAdapter }, { AntigravityAdapter }] = await Promise.all([import('./codex-adapter.js'), import('./agy-adapter.js')]);
+      const runner = { workspace: new GitExecutionWorkspace(git, filename), adapters: { codex: new CodexAdapter(), antigravity: new AntigravityAdapter() } };
+      await run(async (team) => {
+        const result = await team.executeTask(id, { canEdit: !!opts.editar, resume: !!opts.retomar, signal: abort.signal });
+        if (result.state !== 'sucesso') process.exitCode = result.state === 'interrompida' ? 130 : 1;
+        return result;
+      }, renderRun, filename, git, runner);
+    } finally {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', interrupt);
+    }
+  });
+tasks.command('recuperar <execucao>').description('liberar uma execução cujo processo e filhos já terminaram')
+  .option('--confirmar', 'confirmar que o provedor e todos os processos filhos pararam')
+  .action((id: string, opts: { confirmar?: boolean }) => run((team) => team.recoverExecution(id, !!opts.confirmar), renderRun));
 tasks.command('estado <tarefa>').addArgument(statusArg()).description('alterar o estado da tarefa')
   .action((id: string, status: Status) => run((team) => team.changeTaskStatus(id, status), taskLine));
 tasks.command('evidencia <tarefa>').description('registrar uma evidência de conclusão')
@@ -204,7 +239,6 @@ try {
       throw new CommanderError(2, 'equipe.missingOptionValue', 'Opção sem valor.');
     }
   }
-  // Sem handlers de trabalho em segundo plano, SIGINT padrão do Node encerra o processo.
   await cli.parseAsync(argv, { from: 'user' });
 } catch (error) {
   if (error instanceof CommanderError) {

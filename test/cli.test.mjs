@@ -126,3 +126,27 @@ test('CLI retoma quadro, tarefas, mensagens, decisões, evidências e eventos en
   assert.match(invoke('tarefa', 'detalhar', task.id).stdout, /Critérios de aceite:[\s\S]*Decisões:/);
   assert.equal(existsSync(db), true);
 });
+
+test('CLI registra provedor indisponível, reflete a falha no quadro e separa uso sem contadores', (t) => {
+  const { repo, temp, db, initRepo, read } = fixture(t);
+  initRepo();
+  read('projeto', 'cadastrar', 'demo', '--caminho', repo);
+  const agent = read('agente', 'cadastrar', 'frontend', '--nome', 'Frontend');
+  assert.equal(agent.provider, 'antigravity');
+  assert.equal(agent.defaultModel, 'gemini-4-neon-medium');
+  const activity = read('atividade', 'criar', 'demo', '--pedido', 'Teste local.');
+  const task = read('tarefa', 'criar', activity.id, '--descricao', 'Verificar o README', '--agente', agent.id, '--criterio', 'Somente leitura');
+  const failure = spawnSync(process.execPath, [cli, '--json', 'tarefa', 'executar', task.id], {
+    encoding: 'utf8', env: { ...process.env, EQUIPE_DB: db, EQUIPE_AGY_BIN: join(temp, 'ausente.exe') }, cwd: temp, timeout: 15000,
+  });
+  assert.equal(failure.status, 1, failure.stderr);
+  const attempt = JSON.parse(failure.stdout);
+  assert.equal(attempt.error.code, 'provedor-indisponivel');
+  const summary = read('quadro', 'demo').activities[0].tasks[0];
+  assert.equal(summary.status, 'bloqueada');
+  assert.equal(summary.lastRun.id, attempt.id);
+  assert.deepEqual(read('uso'), [
+    { provider: 'codex', runs: 0, totals: {}, observed: {} },
+    { provider: 'antigravity', runs: 1, totals: {}, observed: {} },
+  ]);
+});

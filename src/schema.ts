@@ -1,6 +1,6 @@
 import { MESSAGE_TYPES, STATUSES } from './domain.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const APPLICATION_ID = 0x45514950; // EQIP
 const statuses = STATUSES.map((value) => `'${value}'`).join(', ');
 const messageTypes = [...MESSAGE_TYPES, 'resposta'].map((value) => `'${value}'`).join(', ');
@@ -92,4 +92,30 @@ export const SCHEMA_V1 = `
     change TEXT NOT NULL CHECK (json_type(change) = 'object')
   ) STRICT;
   CREATE INDEX events_project_sequence ON events(project_id, sequence);
+`;
+
+export const SCHEMA_V2 = `
+  ALTER TABLE agents ADD COLUMN provider TEXT CHECK (provider IN ('codex', 'antigravity'));
+  ALTER TABLE tasks ADD COLUMN effort TEXT;
+
+  CREATE TABLE task_workspaces (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    branch TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL UNIQUE,
+    base_commit TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE task_runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    data TEXT NOT NULL CHECK (json_type(data) = 'object')
+  ) STRICT;
+  CREATE INDEX task_runs_task ON task_runs(task_id);
+
+  CREATE TABLE execution_lock (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    run_id TEXT NOT NULL REFERENCES task_runs(id),
+    pid INTEGER NOT NULL CHECK (pid > 0),
+    host TEXT NOT NULL
+  ) STRICT;
 `;

@@ -1,5 +1,6 @@
 import type {
-  Activity, Agent, Assignment, AuditEvent, Decision, Evidence, Message, NewEvent, Project, Status, Task,
+  Activity, Agent, Assignment, AuditEvent, Decision, Evidence, Message, NewEvent, Project, Provider,
+  RunResult, Status, Task, TaskDetails, TaskRun, Workspace,
 } from './domain.js';
 
 export interface RepositoryPaths {
@@ -19,6 +20,7 @@ export interface Store {
   findAgent(id: string): Agent | undefined;
   listAgents(): Agent[];
   insertAgent(agent: Agent): void;
+  setAgentProvider(id: string, provider: Provider | null): void;
   findActivity(id: string): Activity | undefined;
   listActivities(projectId: string): Activity[];
   insertActivity(activity: Activity): void;
@@ -36,13 +38,37 @@ export interface Store {
   insertDecision(decision: Decision): void;
   appendEvent(event: NewEvent): void;
   listEvents(after: number, limit: number, projectId?: string): AuditEvent[];
+  findWorkspace(taskId: string): Workspace | undefined;
+  insertWorkspace(taskId: string, workspace: Workspace): void;
+  listRuns(taskId?: string): TaskRun[];
+  lastRun(taskId: string): TaskRun | undefined;
+  saveRun(run: TaskRun): void;
+  currentExecution(): { runId: string; pid: number; host: string } | undefined;
+  lockExecution(runId: string, pid: number, host: string): void;
+  unlockExecution(runId: string): void;
 }
 
-/** Contrato para uma etapa futura. A etapa 1 não fornece nem chama adaptadores. */
+export interface ExecutionInput {
+  context: Pick<TaskDetails, 'task' | 'activity' | 'project' | 'agent' | 'dependencies' | 'messages' | 'decisions'>;
+  model: string;
+  effort: string | null;
+  directory: string;
+  /** Raiz original, nunca concedida como diretório gravável. */
+  originalDirectory: string;
+  canEdit: boolean;
+  resumeSessionId: string | null;
+  onSession(id: string): void;
+  signal: AbortSignal;
+}
+
+/** O adaptador não altera o quadro nem conversa diretamente com outro agente. */
 export interface AgentAdapter {
-  readonly id: string;
-  execute(input: { project: Project; task: Task }, signal?: AbortSignal): Promise<{
-    summary: string;
-    evidence: string[];
-  }>;
+  readonly id: Provider;
+  execute(input: ExecutionInput): Promise<RunResult>;
+}
+
+export interface ExecutionWorkspace {
+  plan(project: Project, task: Task): Promise<Workspace>;
+  ensure(project: Project, workspace: Workspace): Promise<void>;
+  readOnly(project: Project): Promise<string>;
 }

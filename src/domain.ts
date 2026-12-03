@@ -69,6 +69,7 @@ export interface Agent {
   id: string;
   name: string;
   defaultModel: string;
+  provider?: Provider;
 }
 
 export interface Activity {
@@ -82,6 +83,67 @@ export interface Activity {
 export interface Assignment {
   agentId: string;
   model: string;
+  effort?: string;
+}
+
+export const PROVIDERS = ['codex', 'antigravity'] as const;
+export type Provider = (typeof PROVIDERS)[number];
+export const TOKEN_FIELDS = ['input', 'output', 'cachedInput', 'cacheWriteInput', 'reasoning', 'total'] as const;
+export type TokenCounts = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
+export type UsageObservation =
+  | { scope: 'run'; counts: TokenCounts }
+  // A referência precisa ser da mesma sessão, imediatamente antes da tentativa.
+  | { scope: 'session'; counts: TokenCounts; before?: TokenCounts };
+
+export interface Workspace {
+  branch: string;
+  path: string;
+  baseCommit: string;
+}
+
+export type RunOutcome = 'sucesso' | 'falha' | 'interrompida' | 'aprovacao-pendente';
+export interface RunError { code: string; message: string }
+export interface RunResult {
+  state: RunOutcome;
+  summary: string | null;
+  sessionId: string | null;
+  effectiveModel: string | null;
+  selectedModel?: string;
+  usage: UsageObservation | null;
+  error: RunError | null;
+  /** O processo ou ferramentas que ele iniciou podem ainda estar em execução. */
+  isolationUncertain?: boolean;
+}
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  agentId: string;
+  provider: Provider;
+  requestedModel: string;
+  effort: string | null;
+  state: RunOutcome | 'executando';
+  startedAt: string;
+  finishedAt: string | null;
+  canEdit: boolean;
+  workingDirectory: string;
+  workspace: Workspace | null;
+  resumedFrom: string | null;
+  sessionId: string | null;
+  effectiveModel: string | null;
+  selectedModel?: string;
+  summary: string | null;
+  error: RunError | null;
+  usage: TokenCounts | null;
+  usageObservation: UsageObservation | null;
+  recoveryRequired?: boolean;
+}
+
+export interface UsageSummary {
+  provider: Provider;
+  runs: number;
+  totals: TokenCounts;
+  observed: TokenCounts;
 }
 
 export interface Evidence {
@@ -136,6 +198,11 @@ export type EventChange =
   | { type: 'task.status_changed'; taskId: string; from: Status; to: Status }
   | { type: 'task.assignment_changed'; taskId: string; from: Assignment | null; to: Assignment }
   | { type: 'task.evidence_recorded'; taskId: string; evidenceId: string }
+  | { type: 'run.started'; taskId: string; runId: string; provider: Provider; model: string; effort: string | null; resumedFrom: string | null }
+  | { type: 'run.workspace'; taskId: string; runId: string; workspace: Workspace }
+  | { type: 'run.session'; taskId: string; runId: string; sessionId: string }
+  | { type: 'run.finished'; taskId: string; runId: string; state: RunOutcome; effectiveModel: string | null; errorCode: string | null }
+  | { type: 'run.recovered'; taskId: string; runId: string }
   | { type: 'message.recorded'; taskId: string; messageId: string }
   | { type: 'decision.recorded'; decisionId: string; taskIds: string[] };
 
@@ -157,7 +224,7 @@ export interface EventQuery {
 
 export interface Board {
   project: Project;
-  activities: Array<{ activity: Activity; tasks: Task[] }>;
+  activities: Array<{ activity: Activity; tasks: Array<Task & { lastRun?: TaskRun }> }>;
 }
 
 export interface TaskDetails {
@@ -168,4 +235,6 @@ export interface TaskDetails {
   dependencies: Array<Pick<Task, 'id' | 'description' | 'status'>>;
   messages: Message[];
   decisions: Decision[];
+  runs: TaskRun[];
+  workspace: Workspace | null;
 }
